@@ -32,3 +32,36 @@ jobs:
           curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8787/ -o "$RUNNER_TEMP/tatakai-dashboard.html"
           test -s "$RUNNER_TEMP/tatakai-dashboard.html"
           echo "Health API and dashboard smoke checks passed."
+
+  live-media-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check authorized sample streams and byte ranges
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const base = 'https://dekhopur-assest.dekhopur-media.workers.dev/api/server/v1';
+          const get = async (path, opts) => {
+            const r = await fetch(base+path, opts);
+            if (!r.ok) throw Error(path+' HTTP '+r.status);
+            const j = await r.json();
+            if (!j.success) throw Error(path+' failed');
+            return j.data;
+          };
+          const sources = await get('/sources');
+          const source = sources.find(s=>s.name==='Dekhopur Open Video Test');
+          if (!source) throw Error('Test source not found');
+          const streams = await get('/invoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceId:source.id,op:'resolve',args:{id:'tt1254207',type:'movie',forceRefresh:true}})});
+          let passed=0;
+          for (const s of streams) {
+            const response=await fetch(s.url,{headers:{range:'bytes=0-1023'},signal:AbortSignal.timeout(25000)});
+            const reader=response.body?.getReader();
+            const first=reader?await reader.read():{};
+            const bytes=first.value||new Uint8Array();
+            console.log(JSON.stringify({name:s.name,status:response.status,type:response.headers.get('content-type'),range:response.headers.get('content-range'),length:response.headers.get('content-length'),csp:response.headers.get('content-security-policy'),firstBytes:Buffer.from(bytes.slice(0,24)).toString('hex')}));
+            if(reader)await reader.cancel();
+            if(response.status===206&&response.headers.get('content-type')?.includes('video/mp4')&&Buffer.from(bytes.slice(4,8)).toString()==='ftyp')passed++;
+          }
+          if(!passed)throw Error('No MP4 byte-range test passed');
+          JS
