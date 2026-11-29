@@ -1,0 +1,47 @@
+name: Music API catalogue diagnostic
+on:
+  push:
+    branches: [music-api-diagnostics]
+    paths: ['.github/workflows/music-api-diagnostics.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  catalogue-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare catalogue metadata only
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.parse
+          def get(base, params):
+              url = base + '?' + urllib.parse.urlencode(params)
+              req = urllib.request.Request(url, headers={'Accept':'application/json'})
+              with urllib.request.urlopen(req, timeout=25) as response:
+                  return json.load(response)
+          def report(label, query, data, direct=False):
+              rows = data.get('results') or []
+              print(f'{label}: {query}: {len(rows)} returned; total={data.get("total","unknown")}')
+              exact = False
+              for row in rows:
+                  name = row.get('name') or row.get('title') or ''
+                  artists = row.get('artists',{}).get('primary',[]) or row.get('more_info',{}).get('artistMap',{}).get('primary_artists',[])
+                  artist = ', '.join(str(x.get('name','')) for x in artists if isinstance(x,dict))
+                  if name.casefold() == 'perfect' and 'ed sheeran' in artist.casefold(): exact = True
+                  if name.casefold() in ('perfect','shape of you','believer') or len(rows) <= 5:
+                      print('  ',name[:100], '|',artist[:120], '|',row.get('language',''))
+              if query == 'Perfect Ed Sheeran': print('  Exact original found:', exact)
+          queries = ['Perfect Ed Sheeran','Shape of You Ed Sheeran','Believer Imagine Dragons','Arijit Singh']
+          for q in queries:
+              try:
+                  d=get('https://dekhopur-saavn-test.onrender.com/api/search/songs', {'query':q,'limit':20})
+                  report('Render',q,d.get('data') or {})
+              except Exception as e: print('Render error:',type(e).__name__,str(e)[:140])
+              try:
+                  d=get('https://www.jiosaavn.com/api.php', {'__call':'search.getResults','_format':'json','_marker':'0','api_version':'4','ctx':'web6dot0','q':q,'p':0,'n':20})
+                  report('GitHub runner',q,d)
+              except Exception as e: print('GitHub runner error:',type(e).__name__,str(e)[:140])
+          print('Metadata-only test complete. No audio, tokens or credentials logged. No deployment.')
+          PY
