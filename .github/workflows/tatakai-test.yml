@@ -20,3 +20,15 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Local server smoke test
+        shell: bash
+        run: |
+          export HOST=127.0.0.1 PORT=8787 DATA_DIR="$(mktemp -d)"
+          npm start > "$RUNNER_TEMP/tatakai-server.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; rm -rf "$DATA_DIR"' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8787/api/server/v1/health | tee "$RUNNER_TEMP/tatakai-health.json"
+          node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$RUNNER_TEMP/tatakai-health.json"
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8787/ -o "$RUNNER_TEMP/tatakai-dashboard.html"
+          test -s "$RUNNER_TEMP/tatakai-dashboard.html"
+          echo "Health API and dashboard smoke checks passed."
