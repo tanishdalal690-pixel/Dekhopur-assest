@@ -52,7 +52,7 @@ jobs:
           const sources = await get('/sources');
           const source = sources.find(s=>s.name==='Dekhopur Open Video Test');
           if (!source) throw Error('Test source not found');
-          const streams = await get('/invoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceId:source.id,op:'resolve',args:{id:'tt1254207',type:'movie',forceRefresh:true}})});
+          const streams = await get('/invoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceId:source.id,op:'resolve',args:{id:'tt1254207',type:'movie',forceRefresh:false}})});
           let passed=0;
           for (const s of streams) {
             const response=await fetch(s.url,{headers:{range:'bytes=0-1023'},signal:AbortSignal.timeout(25000)});
@@ -63,5 +63,95 @@ jobs:
             if(reader)await reader.cancel();
             if(response.status===206&&response.headers.get('content-type')?.includes('video/mp4')&&Buffer.from(bytes.slice(4,8)).toString()==='ftyp')passed++;
           }
-          if(!passed)throw Error('No MP4 byte-range test passed');
+          if(passed!==streams.length || passed<2)throw Error('Not all MP4 byte-range tests passed');
           JS
+
+  browser-playback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Install browser test runner
+        run: npm install --no-save --ignore-scripts playwright
+      - name: Decode and seek authorized MP4 samples in Chrome
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright';
+          const origin='https://dekhopur-assest.dekhopur-media.workers.dev';
+          const browser=await chromium.launch({channel:'chrome',headless:true});
+          try {
+            const page=await browser.newPage();
+            page.on('console',m=>{if(m.type()==='error') console.log('Browser console error (details withheld to avoid leaking media tokens)');});
+            page.on('pageerror',()=>console.log('Dashboard JavaScript error'));
+            await page.goto(origin,{waitUntil:'domcontentloaded',timeout:30000});
+            const streams=await page.evaluate(async()=>{
+              const base='/api/server/v1';
+              async function get(path,opts){
+                const r=await fetch(base+path,opts);
+                if(!r.ok)throw Error(path+' HTTP '+r.status);
+                const j=await r.json();
+                if(!j.success)throw Error(path+' failed');
+                return j.data;
+              }
+              const sources=await get('/sources');
+              const source=sources.find(s=>s.name==='Dekhopur Open Video Test');
+              if(!source)throw Error('Authorized test source missing');
+              return get('/invoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceId:source.id,op:'resolve',args:{id:'tt1254207',type:'movie'}})});
+            });
+            if(streams.length<2)throw Error('Expected two authorized sample streams');
+            let passed=0;
+            for(const stream of streams){
+              if(new URL(stream.url,origin).origin!==origin)throw Error('Expected same-origin test proxy');
+              const result=await page.evaluate(async(url)=>{
+                const v=document.createElement('video');
+                v.muted=true;v.playsInline=true;v.preload='auto';v.controls=true;
+                document.body.append(v);
+                const events=[];
+                const violations=[];
+                const violation=e=>violations.push({directive:e.violatedDirective});
+                document.addEventListener('securitypolicyviolation',violation);
+                for(const n of ['loadedmetadata','loadeddata','canplay','playing','waiting','stalled','seeking','seeked','error'])v.addEventListener(n,()=>events.push(n));
+                const wait=async(fn,ms=25000)=>{const end=performance.now()+ms;while(!fn()){if(v.error)throw Error('Media error '+v.error.code);if(performance.now()>end)throw Error('Timed out');await new Promise(r=>setTimeout(r,100));}};
+                try{
+                  v.src=url;
+                  await wait(()=>v.readyState>=2);
+                  await Promise.race([v.play(),new Promise((_,reject)=>setTimeout(()=>reject(Error('play timeout')),15000))]);
+                  await wait(()=>v.currentTime>1 && v.videoWidth>0 && v.getVideoPlaybackQuality().totalVideoFrames>0);
+                  const time=v.currentTime;
+                  const frames=v.getVideoPlaybackQuality().totalVideoFrames;
+                  const target=Math.min(10,v.duration/2);
+                  v.currentTime=target;
+                  await wait(()=>!v.seeking&&v.currentTime>target+0.3);
+                  return {pass:true,time,frames,duration:v.duration,width:v.videoWidth,seekTime:v.currentTime,events,violations};
+                }catch(e){return {pass:false,error:e.message,mediaError:v.error?.code,readyState:v.readyState,networkState:v.networkState,time:v.currentTime,events,violations};}
+                finally{document.removeEventListener('securitypolicyviolation',violation);v.pause();v.removeAttribute('src');v.load();v.remove();}
+              },stream.url);
+              console.log(JSON.stringify({name:stream.name,...result}));
+              if(result.pass)passed++;
+            }
+            if(passed!==streams.length)throw Error('Not all authorized MP4s played and sought successfully');
+          }finally{await browser.close();}
+          JS
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: Snozxyx/TatakaiServer
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm install --no-save --package-lock=false @vitejs/plugin-react@4.7.0
+      - name: Report production and complete dependency advisories
+        shell: bash
+        run: |
+          npm audit --omit=dev --json > "$RUNNER_TEMP/audit-production.json" || true
+          npm audit --json > "$RUNNER_TEMP/audit-all.json" || true
+          node -e 'for(const f of process.argv.slice(1)){const j=JSON.parse(require("fs").readFileSync(f));if(j.error)throw Error(JSON.stringify(j.error));console.log(JSON.stringify({report:f,metadata:j.metadata,vulnerabilities:j.vulnerabilities},null,2));}' "$RUNNER_TEMP/audit-production.json" "$RUNNER_TEMP/audit-all.json"
