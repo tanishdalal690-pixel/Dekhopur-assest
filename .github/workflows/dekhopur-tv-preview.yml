@@ -195,6 +195,15 @@ jobs:
           "$BT/aapt2" dump badging Dekhopur-TV-cursor.apk > tv/badging.txt
           head -30 tv/badging.txt
           sha256sum Dekhopur-TV-cursor.apk > Dekhopur-TV-cursor.apk.sha256
+      - name: Upload verified APK for TV testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dekhopur-TV-cursor
+          path: |
+            Dekhopur-TV-cursor.apk
+            Dekhopur-TV-cursor.apk.sha256
+          if-no-files-found: error
+          retention-days: 7
       - name: Publish permanently signed cursor test release
         if: steps.sign.outputs.permanent == 'true'
         env:
