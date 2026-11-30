@@ -23,7 +23,7 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           mkdir -p tv/src/ci/dekhopur/tv tv/res/drawable tv/classes tv/dex tv/compiled
           cat > tv/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ci.dekhopur.tv" android:versionCode="2" android:versionName="1.1-cursor">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ci.dekhopur.tv" android:versionCode="3" android:versionName="1.2-cursor">
             <uses-permission android:name="android.permission.INTERNET"/>
             <uses-feature android:name="android.software.leanback" android:required="false"/>
             <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
@@ -70,6 +70,7 @@ jobs:
             private boolean playerPage(){
               if(fullscreen!=null)return true;
               Uri u=Uri.parse(web.getUrl()==null?"":web.getUrl());
+              if(officialNexStream(u))return true;
               String p=u.getPath();
               return allowed(u)&&p!=null&&(p.startsWith("/watch/")||p.equals("/nexstream-test")||p.equals("/title"));
             }
@@ -112,6 +113,10 @@ jobs:
               getWindow().getDecorView().setSystemUiVisibility(5894 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             }
             private boolean allowed(Uri uri) { return uri != null && "https".equals(uri.getScheme()) && "dekhopur.us.ci".equalsIgnoreCase(uri.getHost()) && (uri.getPort() == -1 || uri.getPort() == 443); }
+            private boolean officialNexStream(Uri uri) {
+              return uri!=null&&"https".equals(uri.getScheme())&&"api.codespecters.com".equalsIgnoreCase(uri.getHost())&&(uri.getPort()==-1||uri.getPort()==443)&&uri.getUserInfo()==null;
+            }
+            private boolean allowedNavigation(Uri uri){return allowed(uri)||officialNexStream(uri);}
             @Override public void onCreate(Bundle b) {
               super.onCreate(b);
               getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -134,8 +139,8 @@ jobs:
               CookieManager.getInstance().setAcceptCookie(true);
               web.setFocusable(true);web.setFocusableInTouchMode(true);
               web.setWebViewClient(new WebViewClient(){
-                @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return r.isForMainFrame()&&!allowed(r.getUrl());}
-                @Override public boolean shouldOverrideUrlLoading(WebView v,String url){return !allowed(Uri.parse(url));}
+                @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return r.isForMainFrame()&&!allowedNavigation(r.getUrl());}
+                @Override public boolean shouldOverrideUrlLoading(WebView v,String url){return !allowedNavigation(Uri.parse(url));}
               });
               web.setWebChromeClient(new WebChromeClient(){
                 @Override public void onShowCustomView(View v, CustomViewCallback cb){if(fullscreen!=null){cb.onCustomViewHidden();return;}fullscreen=v;fullCallback=cb;web.setVisibility(View.GONE);root.addView(v,new FrameLayout.LayoutParams(-1,-1));pointer.bringToFront();v.requestFocus();immersive();}
