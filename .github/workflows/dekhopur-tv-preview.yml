@@ -1,0 +1,120 @@
+name: Dekhopur Android TV preview
+on:
+  push:
+    paths:
+      - '.github/workflows/dekhopur-tv-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          mkdir -p tv/src/ci/dekhopur/tv tv/res/drawable tv/classes tv/dex tv/compiled
+          cat > tv/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ci.dekhopur.tv" android:versionCode="1" android:versionName="1.0-preview">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-feature android:name="android.software.leanback" android:required="false"/>
+            <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+            <application android:label="Dekhopur TV" android:icon="@drawable/tv_icon" android:banner="@drawable/tv_banner" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:usesCleartextTraffic="false" android:allowBackup="false">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > tv/res/drawable/tv_icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="96dp" android:height="96dp" android:viewportWidth="96" android:viewportHeight="96"><path android:fillColor="#0B0B10" android:pathData="M0,0H96V96H0Z"/><path android:fillColor="#E50935" android:pathData="M19,17H45A31,31 0,0 1,45 79H19ZM33,32V64L58,48Z" android:fillType="evenOdd"/></vector>
+          EOF
+          cat > tv/res/drawable/tv_banner.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180"><path android:fillColor="#0B0B10" android:pathData="M0,0H320V180H0Z"/><path android:fillColor="#E50935" android:pathData="M110,35H155A55,55 0,0 1,155 145H110ZM136,62V118L180,90Z" android:fillType="evenOdd"/></vector>
+          EOF
+          cat > tv/src/ci/dekhopur/tv/MainActivity.java <<'EOF'
+          package ci.dekhopur.tv;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          import android.widget.FrameLayout;
+          import android.widget.Toast;
+          public final class MainActivity extends Activity {
+            private WebView web;
+            private FrameLayout root;
+            private View fullscreen;
+            private WebChromeClient.CustomViewCallback fullCallback;
+            private void immersive() {
+              getWindow().getDecorView().setSystemUiVisibility(5894 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            }
+            private boolean allowed(Uri uri) { return uri != null && "https".equals(uri.getScheme()) && "dekhopur.us.ci".equalsIgnoreCase(uri.getHost()) && (uri.getPort() == -1 || uri.getPort() == 443); }
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              immersive();
+              root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
+              web=new WebView(this);web.setBackgroundColor(Color.BLACK);
+              root.addView(web,new FrameLayout.LayoutParams(-1,-1));setContentView(root);
+              WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(false);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setMediaPlaybackRequiresUserGesture(true);s.setSupportMultipleWindows(false);s.setJavaScriptCanOpenWindowsAutomatically(false);s.setUserAgentString(s.getUserAgentString()+" DekhopurTV/1.0 Android TV");
+              CookieManager.getInstance().setAcceptCookie(true);
+              web.setFocusable(true);web.setFocusableInTouchMode(true);
+              web.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return r.isForMainFrame()&&!allowed(r.getUrl());}
+                @Override public boolean shouldOverrideUrlLoading(WebView v,String url){return !allowed(Uri.parse(url));}
+              });
+              web.setWebChromeClient(new WebChromeClient(){
+                @Override public void onShowCustomView(View v, CustomViewCallback cb){if(fullscreen!=null){cb.onCustomViewHidden();return;}fullscreen=v;fullCallback=cb;web.setVisibility(View.GONE);root.addView(v,new FrameLayout.LayoutParams(-1,-1));immersive();}
+                @Override public void onHideCustomView(){hideFull();}
+              });
+              if(b==null||web.restoreState(b)==null)web.loadUrl("https://dekhopur.us.ci/tv?tv=1");
+              web.requestFocus();
+            }
+            private void hideFull(){if(fullscreen==null)return;root.removeView(fullscreen);fullscreen=null;web.setVisibility(View.VISIBLE);if(fullCallback!=null){fullCallback.onCustomViewHidden();fullCallback=null;}immersive();web.requestFocus();}
+            @Override public void onBackPressed(){if(fullscreen!=null){hideFull();return;}if(web.canGoBack())web.goBack();else super.onBackPressed();}
+            @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
+            @Override protected void onSaveInstanceState(Bundle b){web.saveState(b);super.onSaveInstanceState(b);}
+            @Override protected void onPause(){CookieManager.getInstance().flush();web.onPause();super.onPause();}
+            @Override protected void onResume(){super.onResume();if(web!=null)web.onResume();}
+            @Override protected void onDestroy(){if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
+          }
+          EOF
+      - name: Compile, align and sign preview APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          "$BT/aapt2" compile --dir tv/res -o tv/compiled
+          "$BT/aapt2" link -I "$JAR" --manifest tv/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 34 -o tv/base.apk tv/compiled/*.flat
+          javac --release 8 -classpath "$JAR" -d tv/classes tv/src/ci/dekhopur/tv/MainActivity.java
+          "$BT/d8" --lib "$JAR" --min-api 23 --output tv/dex $(find tv/classes -name '*.class')
+          (cd tv/dex && zip -j ../base.apk classes.dex)
+          "$BT/zipalign" -f 4 tv/base.apk tv/aligned.apk
+        # Signing is done in the next step with a fresh, private, per-build test key.
+      - name: Sign test build and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/dekhopur-sign.p12" -storetype PKCS12 -storepass "$PASS" -alias tv -dname "CN=Dekhopur TV Preview" -keyalg RSA -keysize 2048 -validity 3650 -noprompt
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/dekhopur-sign.p12" --ks-key-alias tv --ks-pass "pass:$PASS" --out Dekhopur-TV-preview.apk tv/aligned.apk
+          "$BT/apksigner" verify --verbose Dekhopur-TV-preview.apk
+          "$BT/aapt2" dump badging Dekhopur-TV-preview.apk > tv/badging.txt
+          head -30 tv/badging.txt
+          sha256sum Dekhopur-TV-preview.apk > Dekhopur-TV-preview.apk.sha256
+          rm -f "$RUNNER_TEMP/dekhopur-sign.p12" "$RUNNER_TEMP/tv-preview.p12"
+      - name: Publish initial preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create tv-preview-v1 Dekhopur-TV-preview.apk Dekhopur-TV-preview.apk.sha256 --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "Dekhopur TV 1.0 preview" --notes "Android TV browser-wrapper test build. Supports Android 6+ with compatible WebView. Uses one-time profile pairing on dekhopur.us.ci. No native Samsung/LG support. Preview signing key is not retained; a later differently signed build requires uninstalling this preview. Hardware playback has not been tested."
