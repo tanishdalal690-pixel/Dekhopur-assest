@@ -23,7 +23,7 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           mkdir -p tv/src/ci/dekhopur/tv tv/res/drawable tv/classes tv/dex tv/compiled
           cat > tv/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ci.dekhopur.tv" android:versionCode="1" android:versionName="1.0-preview">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ci.dekhopur.tv" android:versionCode="2" android:versionName="1.1-cursor">
             <uses-permission android:name="android.permission.INTERNET"/>
             <uses-feature android:name="android.software.leanback" android:required="false"/>
             <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
@@ -45,7 +45,11 @@ jobs:
           package ci.dekhopur.tv;
           import android.app.Activity;
           import android.os.Bundle;
-          import android.graphics.Color;
+          import android.graphics.*;
+          import android.os.Handler;
+          import android.os.SystemClock;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
           import android.net.Uri;
           import android.view.View;
           import android.view.WindowManager;
@@ -57,6 +61,53 @@ jobs:
             private FrameLayout root;
             private View fullscreen;
             private WebChromeClient.CustomViewCallback fullCallback;
+            private View pointer;
+            private boolean cursorMode, centerHeld, centerLong;
+            private float cursorX, cursorY;
+            private KeyEvent centerDown;
+            private final Handler handler=new Handler();
+            private final Runnable holdCenter=()->{if(centerHeld){centerLong=true;toggleCursor();}};
+            private boolean playerPage(){
+              if(fullscreen!=null)return true;
+              Uri u=Uri.parse(web.getUrl()==null?"":web.getUrl());
+              String p=u.getPath();
+              return allowed(u)&&p!=null&&(p.startsWith("/watch/")||p.equals("/nexstream-test")||p.equals("/title"));
+            }
+            private void toggleCursor(){
+              cursorMode=!cursorMode;
+              if(cursorMode){
+                cursorX=root.getWidth()/2f;cursorY=root.getHeight()/2f;
+                pointer.setVisibility(View.VISIBLE);pointer.bringToFront();pointer.invalidate();
+                Toast.makeText(this,"Cursor: arrows to move, OK to click, Back to exit",Toast.LENGTH_SHORT).show();
+              }else pointer.setVisibility(View.GONE);
+            }
+            private void cursorClick(){
+              long now=SystemClock.uptimeMillis();
+              MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,cursorX,cursorY,0);
+              MotionEvent up=MotionEvent.obtain(now,now+60,MotionEvent.ACTION_UP,cursorX,cursorY,0);
+              down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+              up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+              root.dispatchTouchEvent(down);root.dispatchTouchEvent(up);down.recycle();up.recycle();
+            }
+            @Override public boolean dispatchKeyEvent(KeyEvent e){
+              int k=e.getKeyCode(),a=e.getAction();
+              boolean center=k==KeyEvent.KEYCODE_DPAD_CENTER||k==KeyEvent.KEYCODE_ENTER;
+              if(k==KeyEvent.KEYCODE_MENU&&(cursorMode||playerPage())){if(a==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0)toggleCursor();return true;}
+              if(center&&(centerHeld||cursorMode||playerPage())){
+                if(a==KeyEvent.ACTION_DOWN){if(!centerHeld){centerHeld=true;centerLong=false;centerDown=new KeyEvent(e);handler.postDelayed(holdCenter,650);}return true;}
+                if(a==KeyEvent.ACTION_UP&&centerHeld){handler.removeCallbacks(holdCenter);centerHeld=false;
+                  if(!centerLong&&!e.isCanceled()){if(cursorMode)cursorClick();else{super.dispatchKeyEvent(centerDown);super.dispatchKeyEvent(e);}}
+                  centerDown=null;return true;}
+              }
+              if(cursorMode&&(k==KeyEvent.KEYCODE_DPAD_UP||k==KeyEvent.KEYCODE_DPAD_DOWN||k==KeyEvent.KEYCODE_DPAD_LEFT||k==KeyEvent.KEYCODE_DPAD_RIGHT)){
+                if(a==KeyEvent.ACTION_DOWN){float step=Math.max(12f,root.getWidth()*(e.getRepeatCount()>4?.035f:.016f));
+                  if(k==KeyEvent.KEYCODE_DPAD_LEFT)cursorX-=step;if(k==KeyEvent.KEYCODE_DPAD_RIGHT)cursorX+=step;
+                  if(k==KeyEvent.KEYCODE_DPAD_UP)cursorY-=step;if(k==KeyEvent.KEYCODE_DPAD_DOWN)cursorY+=step;
+                  cursorX=Math.max(2,Math.min(root.getWidth()-3,cursorX));cursorY=Math.max(2,Math.min(root.getHeight()-3,cursorY));pointer.invalidate();}
+                return true;
+              }
+              return super.dispatchKeyEvent(e);
+            }
             private void immersive() {
               getWindow().getDecorView().setSystemUiVisibility(5894 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             }
@@ -67,7 +118,18 @@ jobs:
               immersive();
               root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
               web=new WebView(this);web.setBackgroundColor(Color.BLACK);
-              root.addView(web,new FrameLayout.LayoutParams(-1,-1));setContentView(root);
+              root.addView(web,new FrameLayout.LayoutParams(-1,-1));
+              pointer=new View(this){
+                private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(Canvas c){
+                  super.onDraw(c);float r=Math.max(8f,getWidth()*.008f);
+                  paint.setStyle(Paint.Style.FILL);paint.setColor(Color.argb(170,0,0,0));c.drawCircle(cursorX,cursorY,r+3,paint);
+                  paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(3);paint.setColor(Color.WHITE);c.drawCircle(cursorX,cursorY,r,paint);
+                  paint.setStyle(Paint.Style.FILL);paint.setColor(0xffe50935);c.drawCircle(cursorX,cursorY,3,paint);
+                }
+              };
+              pointer.setClickable(false);pointer.setFocusable(false);pointer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);pointer.setVisibility(View.GONE);
+              root.addView(pointer,new FrameLayout.LayoutParams(-1,-1));setContentView(root);
               WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(false);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setMediaPlaybackRequiresUserGesture(true);s.setSupportMultipleWindows(false);s.setJavaScriptCanOpenWindowsAutomatically(false);s.setUserAgentString(s.getUserAgentString()+" DekhopurTV/1.0 Android TV");
               CookieManager.getInstance().setAcceptCookie(true);
               web.setFocusable(true);web.setFocusableInTouchMode(true);
@@ -76,19 +138,19 @@ jobs:
                 @Override public boolean shouldOverrideUrlLoading(WebView v,String url){return !allowed(Uri.parse(url));}
               });
               web.setWebChromeClient(new WebChromeClient(){
-                @Override public void onShowCustomView(View v, CustomViewCallback cb){if(fullscreen!=null){cb.onCustomViewHidden();return;}fullscreen=v;fullCallback=cb;web.setVisibility(View.GONE);root.addView(v,new FrameLayout.LayoutParams(-1,-1));immersive();}
+                @Override public void onShowCustomView(View v, CustomViewCallback cb){if(fullscreen!=null){cb.onCustomViewHidden();return;}fullscreen=v;fullCallback=cb;web.setVisibility(View.GONE);root.addView(v,new FrameLayout.LayoutParams(-1,-1));pointer.bringToFront();v.requestFocus();immersive();}
                 @Override public void onHideCustomView(){hideFull();}
               });
               if(b==null||web.restoreState(b)==null)web.loadUrl("https://dekhopur.us.ci/tv?tv=1");
               web.requestFocus();
             }
-            private void hideFull(){if(fullscreen==null)return;root.removeView(fullscreen);fullscreen=null;web.setVisibility(View.VISIBLE);if(fullCallback!=null){fullCallback.onCustomViewHidden();fullCallback=null;}immersive();web.requestFocus();}
-            @Override public void onBackPressed(){if(fullscreen!=null){hideFull();return;}if(web.canGoBack())web.goBack();else super.onBackPressed();}
+            private void hideFull(){if(fullscreen==null)return;if(cursorMode)toggleCursor();root.removeView(fullscreen);fullscreen=null;web.setVisibility(View.VISIBLE);if(fullCallback!=null){fullCallback.onCustomViewHidden();fullCallback=null;}immersive();web.requestFocus();}
+            @Override public void onBackPressed(){if(cursorMode){toggleCursor();return;}if(fullscreen!=null){hideFull();return;}if(web.canGoBack())web.goBack();else super.onBackPressed();}
             @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
             @Override protected void onSaveInstanceState(Bundle b){web.saveState(b);super.onSaveInstanceState(b);}
             @Override protected void onPause(){CookieManager.getInstance().flush();web.onPause();super.onPause();}
             @Override protected void onResume(){super.onResume();if(web!=null)web.onResume();}
-            @Override protected void onDestroy(){if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
+            @Override protected void onDestroy(){handler.removeCallbacks(holdCenter);if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
           }
           EOF
       - name: Compile, align and sign preview APK
@@ -111,15 +173,15 @@ jobs:
           BT="$ANDROID_HOME/build-tools/35.0.0"
           PASS="$(openssl rand -hex 24)"
           keytool -genkeypair -keystore "$RUNNER_TEMP/dekhopur-sign.p12" -storetype PKCS12 -storepass "$PASS" -alias tv -dname "CN=Dekhopur TV Preview" -keyalg RSA -keysize 2048 -validity 3650 -noprompt
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/dekhopur-sign.p12" --ks-key-alias tv --ks-pass "pass:$PASS" --out Dekhopur-TV-preview.apk tv/aligned.apk
-          "$BT/apksigner" verify --verbose Dekhopur-TV-preview.apk
-          "$BT/aapt2" dump badging Dekhopur-TV-preview.apk > tv/badging.txt
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/dekhopur-sign.p12" --ks-key-alias tv --ks-pass "pass:$PASS" --out Dekhopur-TV-cursor.apk tv/aligned.apk
+          "$BT/apksigner" verify --verbose Dekhopur-TV-cursor.apk
+          "$BT/aapt2" dump badging Dekhopur-TV-cursor.apk > tv/badging.txt
           head -30 tv/badging.txt
-          sha256sum Dekhopur-TV-preview.apk > Dekhopur-TV-preview.apk.sha256
+          sha256sum Dekhopur-TV-cursor.apk > Dekhopur-TV-cursor.apk.sha256
           rm -f "$RUNNER_TEMP/dekhopur-sign.p12" "$RUNNER_TEMP/tv-preview.p12"
       - name: Publish initial preview release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create tv-preview-v1 Dekhopur-TV-preview.apk Dekhopur-TV-preview.apk.sha256 --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "Dekhopur TV 1.0 preview" --notes "Android TV browser-wrapper test build. Supports Android 6+ with compatible WebView. Uses one-time profile pairing on dekhopur.us.ci. No native Samsung/LG support. Preview signing key is not retained; a later differently signed build requires uninstalling this preview. Hardware playback has not been tested."
+          gh release create tv-cursor-v2 Dekhopur-TV-cursor.apk Dekhopur-TV-cursor.apk.sha256 --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "Dekhopur TV 1.1 cursor test" --notes "Hold OK on the player (or press Menu) to toggle the cursor. Arrow keys move it; OK clicks existing player controls; Back exits cursor mode. New temporary signing key: uninstall v1 before installation. TV hardware testing pending."
